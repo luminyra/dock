@@ -1,3 +1,5 @@
+<img align="right" src="https://images.luminyra.dev/luminyra/github/dock/logo-v5.webp" alt="A wooden tool caddy holding a wrench and a screwdriver." width="96" height="96">
+
 # dock
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/luminyra/dock.svg)](https://pkg.go.dev/github.com/luminyra/dock)
@@ -13,6 +15,8 @@ dock serves your service's actions to AI agents as [Model Context Protocol](http
 - **The whole protocol you need.** Revisions 2025-03-26, 2025-06-18, 2025-11-25 and the current 2026-07-28, negotiated per client; Streamable HTTP with event streams for progress, sessions or stateless, Origin and DNS-rebinding protection; stdio; cancellation, progress, pagination, timeouts and recovered panics.
 - **Observable.** Middleware wraps every execution for tracing and metrics, and an observer sees every outcome, from unknown tools to pending approvals, for audit logs.
 - **seal-ready.** The caller comes from [seal](https://github.com/luminyra/seal)'s verified claims by default, through an `Identity` interface that any authentication can implement.
+
+<p align="center"><img src="https://images.luminyra.dev/luminyra/github/dock/cover.webp" alt="A wrench and a red-handled screwdriver sit in a blue toolbox." width="640"></p>
 
 ## Contents
 
@@ -154,6 +158,8 @@ Authorize: func(ctx context.Context, t dock.Tool, c dock.Call) (dock.Decision, e
 `Authorize` runs after the arguments decoded and validated, so `c.Arguments` is what will run. `Deny` returns a tool error with the reason; an error from `Authorize` fails the request with `-32603`. Write reasons for the model and the approver, and leave out what the caller may not know. dock never trusts tool annotations for decisions; your policy may.
 
 ### Require approval
+
+<p align="center"><a href="https://images.luminyra.dev/luminyra/github/dock/demo.webp"><img src="https://images.luminyra.dev/luminyra/github/dock/demo.webp" alt="Agent-7 requests a refund of 30 on order A-1. After a person approves, Server.Execute runs the saved call with the original arguments." width="760"></a></p>
 
 When `Authorize` returns `NeedsApproval`, or a handler returns `dock.RequireApproval(reason)` before changing anything, dock asks `Options.Approvals`:
 
