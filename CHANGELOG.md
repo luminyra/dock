@@ -6,6 +6,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-15
+
+Released as `v0.1.0`.
+
 ### Added
 
 - `Server`, an MCP server for tools, serving the Streamable HTTP transport as an `http.Handler` and the stdio transport with `ServeStdio`.
