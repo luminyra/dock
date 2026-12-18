@@ -3,6 +3,7 @@ package dock_test
 import (
 	"bufio"
 	"context"
+	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
 	"io"
@@ -210,4 +211,33 @@ func TestStdioWriteFailure(t *testing.T) {
 		t.Errorf("ServeStdio = %v", err)
 	}
 	inW.Close()
+}
+
+func invalidUTF8Tools() []dock.Tool {
+	return []dock.Tool{
+		dock.NewTool("bad_text", dock.Spec{Input: dock.Object()}, func(context.Context, struct{}) (*dock.Result, error) {
+			return dock.TextResult("caf\xe9"), nil
+		}),
+		dock.NewTool("bad_structured", dock.Spec{Input: dock.Object()}, func(context.Context, struct{}) (*dock.Result, error) {
+			return &dock.Result{Content: []dock.Content{dock.Text("ok")}, Structured: jsontext.Value("{\"a\":\"\xff\"}")}, nil
+		}),
+	}
+}
+
+func TestStdioInvalidUTF8Output(t *testing.T) {
+	p := startStdio(t, t.Context(), newServer(t, dock.Options{}, invalidUTF8Tools()...))
+	p.send(request(1, "initialize", map[string]any{"protocolVersion": dock.Version20250618}))
+	p.read()
+	p.send(request(2, "tools/call", call("bad_text", nil)))
+	if res := result(t, p.read()); text(t, res) != "caf\uFFFD" {
+		t.Errorf("text = %v", res)
+	}
+	p.send(request(3, "tools/call", call("bad_structured", nil)))
+	if code, _ := rpcError(t, p.read()); code != dock.CodeInternalError {
+		t.Errorf("structured code %d", code)
+	}
+	p.send(request(4, "ping", nil))
+	if resp := p.read(); resp["id"] != float64(4) {
+		t.Errorf("after invalid output = %v", resp)
+	}
 }

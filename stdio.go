@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
-	json "encoding/json/v2"
 	"errors"
 	"io"
 	"sync"
@@ -81,9 +80,9 @@ type stdioConn struct {
 }
 
 func (c *stdioConn) write(v any) bool {
-	data, err := json.Marshal(v)
-	if err != nil { // only dock's own types are written
-		panic(err)
+	data, ok := encodeMessage(v)
+	if !ok {
+		return false
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()

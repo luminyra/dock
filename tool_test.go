@@ -697,3 +697,15 @@ func TestAnnotationsAndIcons(t *testing.T) {
 	}
 	_ = http.StatusOK
 }
+
+func TestObserverContextNotCancelled(t *testing.T) {
+	var ctxErr error
+	observed := false
+	c := newClient(t, newServer(t, dock.Options{Observer: func(ctx context.Context, _ dock.Event) {
+		observed, ctxErr = true, ctx.Err()
+	}}, echoTool()))
+	result(t, c.rpc("tools/call", call("echo", map[string]any{"text": "x"})))
+	if !observed || ctxErr != nil {
+		t.Errorf("observed = %t, ctx.Err() = %v", observed, ctxErr)
+	}
+}

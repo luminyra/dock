@@ -523,3 +523,13 @@ func TestHandlerWithoutLoopbackConn(t *testing.T) {
 		t.Errorf("status %d", rec.Code)
 	}
 }
+
+func TestInvalidUTF8Output(t *testing.T) {
+	c := newClient(t, newServer(t, dock.Options{}, invalidUTF8Tools()...)).legacy(dock.Version20250618)
+	if res := result(t, c.rpc("tools/call", call("bad_text", nil))); text(t, res) != "caf\uFFFD" {
+		t.Errorf("text = %v", res)
+	}
+	if code, _ := rpcError(t, c.rpc("tools/call", call("bad_structured", nil))); code != dock.CodeInternalError {
+		t.Errorf("structured code %d", code)
+	}
+}

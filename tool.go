@@ -6,7 +6,10 @@ import (
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Hint is a tool annotation that is either unset, so clients assume the
@@ -265,7 +268,7 @@ type wireCallResult struct {
 }
 
 func (r *Result) wire(version string) wireCallResult {
-	w := wireCallResult{Content: r.Content, IsError: r.IsError}
+	w := wireCallResult{Content: validText(r.Content), IsError: r.IsError}
 	if w.Content == nil {
 		w.Content = []Content{}
 	}
@@ -276,6 +279,23 @@ func (r *Result) wire(version string) wireCallResult {
 		w.ResultType = resultTypeComplete
 	}
 	return w
+}
+
+// validText returns content with invalid UTF-8 in text blocks replaced by
+// U+FFFD, which JSON cannot carry otherwise. It copies content rather than
+// change the caller's result.
+func validText(content []Content) []Content {
+	copied := false
+	for i := range content {
+		if utf8.ValidString(content[i].Text) {
+			continue
+		}
+		if !copied {
+			content, copied = slices.Clone(content), true
+		}
+		content[i].Text = strings.ToValidUTF8(content[i].Text, "\uFFFD")
+	}
+	return content
 }
 
 // ToolError is an error a handler returns to tell the model what went wrong

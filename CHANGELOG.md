@@ -6,6 +6,11 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- `Options.Observer` receives the request's context for `tools/call` instead of one already cancelled.
+- Tool output that JSON cannot carry no longer panics the server: invalid UTF-8 in text blocks is replaced with U+FFFD, and a result that still does not encode, such as structured content with invalid UTF-8, is answered with an internal error.
+
 ## [0.1.0] - 2026-12-15
 
 Released as `v0.1.0`.

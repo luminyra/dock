@@ -464,10 +464,12 @@ func (s *Server) callRPC(ctx context.Context, x *exchange, m message) (any, *wir
 	}
 	start := time.Now()
 	ev := Event{Tool: p.Name, Principal: x.principal, Version: x.version}
-	defer func() {
+	// The observer gets the request's ctx, not the call's ctx below, which
+	// is cancelled before this deferred call runs.
+	defer func(ctx context.Context) {
 		ev.Duration = time.Since(start)
 		s.observe(ctx, ev)
-	}()
+	}(ctx)
 	tool, ok := s.lookup(ctx, x.principal, p.Name)
 	if !ok {
 		ev.Outcome = OutcomeUnknownTool

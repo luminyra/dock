@@ -462,9 +462,10 @@ func writeResponse(w http.ResponseWriter, v any, status int) {
 	if status == 0 {
 		status = http.StatusBadRequest
 	}
-	data, err := json.Marshal(v)
-	if err != nil { // only dock's own types are written
-		panic(err)
+	data, ok := encodeMessage(v)
+	if !ok {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
 	}
 	w.Header().Set("Content-Type", contentTypeJSON)
 	w.WriteHeader(status)
@@ -488,8 +489,8 @@ func (s *sseStream) started() bool {
 }
 
 func (s *sseStream) send(v any) bool {
-	data, err := json.Marshal(v)
-	if err != nil {
+	data, ok := encodeMessage(v)
+	if !ok {
 		return false
 	}
 	s.mu.Lock()

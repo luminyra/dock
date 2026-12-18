@@ -193,6 +193,24 @@ func newResponse(id jsontext.Value, result any, e *wireError) wireResponse {
 	return wireResponse{JSONRPC: jsonrpcVersion, ID: id, Result: result, Error: e}
 }
 
+// encodeMessage encodes an outbound message. Tool output is user data that
+// may not encode, such as structured content with invalid UTF-8: a response
+// that does not encode is answered with an internal error instead, and any
+// other message that does not encode reports false. Batches need no such
+// care, as the revision that allows them carries no structured content.
+func encodeMessage(v any) ([]byte, bool) {
+	data, err := json.Marshal(v)
+	if err == nil {
+		return data, true
+	}
+	r, ok := v.(wireResponse)
+	if !ok {
+		return nil, false
+	}
+	data, err = json.Marshal(newResponse(r.ID, nil, rpcErr(CodeInternalError, "internal error")))
+	return data, err == nil
+}
+
 type wireNotification struct {
 	JSONRPC string `json:"jsonrpc"`
 	Method  string `json:"method"`
