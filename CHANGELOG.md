@@ -6,6 +6,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-18
+
+Released as `v0.1.1`.
+
 ### Fixed
 
 - `Options.Observer` receives the request's context for `tools/call` instead of one already cancelled.
