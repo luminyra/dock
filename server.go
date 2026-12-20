@@ -91,7 +91,8 @@ type Options struct {
 	Middleware []Middleware
 	// Observer is called once for every finished tool call, whatever its
 	// outcome, after the response is decided and before it is sent. It
-	// must not block for long; an audit log hooks in here.
+	// must not block for long; an audit log hooks in here. A panic in it
+	// is logged and does not affect the response.
 	Observer func(ctx context.Context, e Event)
 	// Logger receives panics and internal errors. It defaults to
 	// slog.Default().
@@ -755,9 +756,14 @@ func (s *Server) errorResult(ctx context.Context, tool Tool, err error) (*Result
 	return ErrorResult(fmt.Sprintf("%s failed with an internal error.", tool.Name())), OutcomeToolError
 }
 
+// observe calls the Observer, logging instead of crashing when it panics,
+// since it runs in request goroutines.
 func (s *Server) observe(ctx context.Context, ev Event) {
-	if s.opts.Observer != nil {
-		s.opts.Observer(ctx, ev)
+	if s.opts.Observer == nil {
+		return
+	}
+	if err := errs.Recover(func() { s.opts.Observer(ctx, ev) }, slog.String("tool", ev.Tool)); err != nil {
+		s.log.ErrorContext(ctx, "dock: observer panicked", slog.String("tool", ev.Tool), slog.Any("error", err))
 	}
 }
 

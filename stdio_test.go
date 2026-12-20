@@ -7,6 +7,8 @@ import (
 	json "encoding/json/v2"
 	"errors"
 	"io"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -181,19 +183,77 @@ func TestStdioEnds(t *testing.T) {
 	if err := newServer(t, dock.Options{Identity: dock.Seal}).ServeStdio(t.Context(), nil, io.Discard); !errors.Is(err, dock.ErrUnauthenticated) {
 		t.Errorf("unauthenticated = %v", err)
 	}
-	// A line beyond MaxBodyBytes fails.
-	s = newServer(t, dock.Options{MaxBodyBytes: 16})
+	// A line beyond MaxBodyBytes gets an error and the session goes on.
+	s = newServer(t, dock.Options{MaxBodyBytes: 64})
 	p = startStdio(t, t.Context(), s)
-	go func() {
-		_, _ = io.WriteString(p.in, request(1, "ping", map[string]any{"pad": "xxxxxxxxxxxxxxxxxxxxxx"})+"\n")
-	}()
+	p.send(request(1, "ping", map[string]any{"pad": strings.Repeat("x", 100)}))
+	if e, _ := p.read()["error"].(map[string]any); e["code"] != float64(dock.CodeInvalidRequest) {
+		t.Fatalf("long line answered %v", e)
+	}
+	p.send(`{"jsonrpc":"2.0","id":2,"method":"ping"}`)
+	if m := p.read(); m["id"] != float64(2) || m["error"] != nil {
+		t.Fatalf("after long line %v", m)
+	}
+	p.in.Close()
+	if err := <-p.done; err != nil {
+		t.Errorf("ServeStdio = %v", err)
+	}
+}
+
+// Ending ctx interrupts a read blocked on an *os.File and clears the
+// deadline afterwards, so the reading goroutine does not outlive ServeStdio.
+func TestStdioInterruptsBlockedRead(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	s := newServer(t, dock.Options{})
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- s.ServeStdio(ctx, r, io.Discard) }()
+	cancel()
 	select {
-	case err := <-p.done:
-		if err == nil {
-			t.Error("long line accepted")
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("ServeStdio = %v", err)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("ServeStdio did not end")
+		t.Fatal("ServeStdio did not return")
+	}
+	// The deadline is cleared: a later read still waits for data.
+	go func() { _, _ = w.Write([]byte("x")) }()
+	read := make(chan error, 1)
+	go func() {
+		var b [1]byte
+		_, err := r.Read(b[:])
+		read <- err
+	}()
+	select {
+	case err := <-read:
+		if err != nil {
+			t.Fatalf("read after ServeStdio: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the reading goroutine outlived ServeStdio and took the data")
+	}
+}
+
+func TestReadLine(t *testing.T) {
+	r := bufio.NewReaderSize(strings.NewReader("ab\r\n\n"+strings.Repeat("y", 40)+"\ncd\r\nlast"), 16)
+	want := []struct {
+		line string
+		long bool
+	}{{"ab", false}, {"", false}, {"", true}, {"cd", false}, {"last", false}}
+	for i, w := range want {
+		line, long, err := dock.ReadLine(r, 8)
+		if string(line) != w.line || long != w.long {
+			t.Fatalf("line %d = %q %v %v, want %q %v", i, line, long, err, w.line, w.long)
+		}
+		if i == len(want)-1 && err != io.EOF {
+			t.Fatalf("last err = %v", err)
+		}
 	}
 }
 

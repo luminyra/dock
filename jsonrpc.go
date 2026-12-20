@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
+	"fmt"
 	"net/http"
 )
 
@@ -95,6 +96,14 @@ type message struct {
 	invalid *wireError
 }
 
+// maxBatch is the most messages a batch may hold, and batchWorkers the
+// most of its requests that run at once, so that one body cannot start
+// thousands of tool calls.
+const (
+	maxBatch     = 100
+	batchWorkers = 8
+)
+
 // decodeBody decodes one message or, when the body is a JSON array, a batch.
 // It returns a parse error for malformed JSON and an invalid-request error
 // for an empty batch; each batch member that is not a valid message comes
@@ -113,6 +122,9 @@ func decodeBody(body []byte) ([]message, bool, *wireError) {
 	}
 	if len(raws) == 0 {
 		return nil, true, rpcErr(CodeInvalidRequest, "empty batch").withStatus(http.StatusBadRequest)
+	}
+	if len(raws) > maxBatch {
+		return nil, true, rpcErr(CodeInvalidRequest, fmt.Sprintf("batch of %d messages exceeds the limit of %d", len(raws), maxBatch)).withStatus(http.StatusBadRequest)
 	}
 	msgs := make([]message, len(raws))
 	for i, raw := range raws {

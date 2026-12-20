@@ -35,7 +35,10 @@ type SessionStore interface {
 
 // NewMemorySessions returns an in-process [SessionStore] that forgets a
 // session ttl after it was created (zero means 24 hours) and keeps at most
-// limit sessions (zero means 10,000), dropping the oldest to make room.
+// limit sessions (zero means 10,000), dropping the oldest to make room. A
+// subject and tenant keep at most 100 sessions (or limit, if smaller): a
+// new one beyond that replaces their own oldest, so that one principal
+// cannot push out everyone else's sessions.
 func NewMemorySessions(ttl time.Duration, limit int) SessionStore {
 	if ttl <= 0 {
 		ttl = 24 * time.Hour
@@ -45,6 +48,10 @@ func NewMemorySessions(ttl time.Duration, limit int) SessionStore {
 	}
 	return &memorySessions{ttl: ttl, limit: limit, m: map[string]Session{}, now: time.Now}
 }
+
+// maxSessionsPerSubject is the most sessions a memory store keeps for one
+// subject and tenant.
+const maxSessionsPerSubject = 100
 
 type memorySessions struct {
 	mu    sync.Mutex
@@ -58,6 +65,18 @@ type memorySessions struct {
 func (m *memorySessions) Create(_ context.Context, s Session) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	own, oldest := 0, ""
+	for _, id := range m.order {
+		if o, ok := m.m[id]; ok && o.Subject == s.Subject && o.Tenant == s.Tenant {
+			if own == 0 {
+				oldest = id
+			}
+			own++
+		}
+	}
+	if own >= min(maxSessionsPerSubject, m.limit) {
+		delete(m.m, oldest)
+	}
 	for len(m.m) >= m.limit && len(m.order) > 0 {
 		delete(m.m, m.order[0])
 		m.order = m.order[1:]

@@ -376,6 +376,7 @@ func (s *Server) postBatch(w http.ResponseWriter, r *http.Request, p Principal, 
 	ctx := context.WithoutCancel(r.Context())
 	responses := make([]*wireResponse, len(msgs))
 	var wg sync.WaitGroup
+	slots := make(chan struct{}, batchWorkers)
 	for i, m := range msgs {
 		switch {
 		case m.kind == 0:
@@ -384,6 +385,8 @@ func (s *Server) postBatch(w http.ResponseWriter, r *http.Request, p Principal, 
 			responses[i] = new(newResponse(m.id, nil, rpcErr(CodeInvalidRequest, "initialize must not be part of a batch")))
 		case m.kind == kindRequest:
 			wg.Go(func() {
+				slots <- struct{}{}
+				defer func() { <-slots }()
 				res, e := s.dispatch(ctx, x, m)
 				responses[i] = new(newResponse(m.id, res, e))
 			})

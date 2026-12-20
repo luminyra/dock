@@ -6,6 +6,21 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-20
+
+Released as `v0.2.0`.
+
+### Changed
+
+- A JSON-RPC batch holds at most 100 messages, and at most 8 of its requests run at once, over HTTP and stdio. A larger batch is refused with `-32600` (HTTP 400). Before, a 4 MiB body could start tens of thousands of tool calls at once.
+- `ServeStdio` answers a line longer than `Options.MaxBodyBytes` with `-32600` and keeps serving, instead of ending the session with an error.
+- `NewMemorySessions` keeps at most 100 sessions per subject and tenant; a new one beyond that replaces the caller's own oldest, so one principal can no longer push out every other session.
+
+### Fixed
+
+- A panic in `Options.Observer` is logged instead of crashing a stdio server or aborting the HTTP response.
+- When ctx ends, `ServeStdio` interrupts a read blocked on an input that supports `SetReadDeadline`, such as a `net.Conn` or a pipe from `os.Pipe`, so its reading goroutine does not outlive it; the deadline is cleared before returning.
+
 ## [0.1.1] - 2026-12-18
 
 Released as `v0.1.1`.

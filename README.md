@@ -237,7 +237,7 @@ func tracing(next dock.Handler) dock.Handler {
 }
 ```
 
-Middleware runs only around calls that execute, the first outermost, and sees the handler's raw error. The observer runs once per call with one of these outcomes: `ok`, `tool_error`, `invalid`, `unknown_tool`, `denied`, `pending`, `replayed`, `timeout`, `cancelled`, `panic`, `error`. `Execute` reports to both with `Approved` set.
+Middleware runs only around calls that execute, the first outermost, and sees the handler's raw error. The observer runs once per call with one of these outcomes: `ok`, `tool_error`, `invalid`, `unknown_tool`, `denied`, `pending`, `replayed`, `timeout`, `cancelled`, `panic`, `error`. `Execute` reports to both with `Approved` set. A panic in the observer is logged and does not change the response.
 
 ### Use your own authentication
 
@@ -254,7 +254,7 @@ type Identity interface {
 
 ### Keep sessions
 
-Stateless is the default: a legacy client's version comes from its `MCP-Protocol-Version` header on every request, and no session ID is minted. Set `Options.Sessions` to give legacy HTTP clients sessions: `initialize` returns an `Mcp-Session-Id`, later requests without one get 400, an unknown or ended one 404, and `DELETE` ends it with 204. A session is bound to the subject and tenant that opened it; another caller presenting its ID gets 404. `NewMemorySessions(ttl, limit)` keeps them in the process; implement `SessionStore` over a shared database or cache when several replicas serve the same clients. 2026-07-28 clients never use sessions.
+Stateless is the default: a legacy client's version comes from its `MCP-Protocol-Version` header on every request, and no session ID is minted. Set `Options.Sessions` to give legacy HTTP clients sessions: `initialize` returns an `Mcp-Session-Id`, later requests without one get 400, an unknown or ended one 404, and `DELETE` ends it with 204. A session is bound to the subject and tenant that opened it; another caller presenting its ID gets 404. `NewMemorySessions(ttl, limit)` keeps them in the process, at most 100 per subject and tenant, so that a new session beyond that replaces the caller's own oldest instead of pushing out other callers'; implement `SessionStore` over a shared database or cache when several replicas serve the same clients. 2026-07-28 clients never use sessions.
 
 ### Serve over stdio
 
@@ -266,7 +266,7 @@ if err := srv.ServeStdio(ctx, os.Stdin, os.Stdout); err != nil {
 }
 ```
 
-Messages are newline-delimited. Requests run concurrently. `ServeStdio` returns nil when input ends, after running requests finish, and the cause of `ctx` when it ends first, after cancelling them. Log to stderr.
+Messages are newline-delimited. Requests run concurrently. A line longer than `Options.MaxBodyBytes` is skipped and answered with error `-32600`. `ServeStdio` returns nil when input ends, after running requests finish, and the cause of `ctx` when it ends first, after cancelling them. Log to stderr.
 
 ## How it works
 
@@ -276,7 +276,7 @@ Messages are newline-delimited. Requests run concurrently. `ServeStdio` returns 
 
 **Versions shape what clients see.** 2025-03-26 clients receive no titles, output schemas or structured content, which they do not know; clients before 2025-11-25 receive no icons or server description. Tools are listed sorted by name, `Options.PageSize` (50) at a time, with an opaque cursor that resumes after the last name, so pages stay consistent while tools are added; an invalid cursor gets `-32602`.
 
-**HTTP.** `POST` takes one JSON-RPC message (`Content-Type: application/json`, at most `Options.MaxBodyBytes`, 4 MiB by default). Notifications and client responses get 202. A request gets `application/json`, or `text/event-stream` once a call reports progress, or always when the client accepts only event streams. JSON-RPC batches are accepted only from 2025-03-26 clients, the one revision that has them; `initialize` may not be batched. `GET`, which would open a stream for server-initiated messages, gets 405, since dock sends none. Every request first passes the Host and Origin checks: with `AllowedHosts` empty, a server reached on a loopback address answers only loopback host names, which defeats DNS rebinding; a present `Origin` must be in `AllowedOrigins`, or same-origin with `Host` when the list is empty, else 403.
+**HTTP.** `POST` takes one JSON-RPC message (`Content-Type: application/json`, at most `Options.MaxBodyBytes`, 4 MiB by default). Notifications and client responses get 202. A request gets `application/json`, or `text/event-stream` once a call reports progress, or always when the client accepts only event streams. JSON-RPC batches are accepted only from 2025-03-26 clients, the one revision that has them; `initialize` may not be batched, a batch holds at most 100 messages, and at most 8 of its requests run at once, over HTTP and stdio alike. `GET`, which would open a stream for server-initiated messages, gets 405, since dock sends none. Every request first passes the Host and Origin checks: with `AllowedHosts` empty, a server reached on a loopback address answers only loopback host names, which defeats DNS rebinding; a present `Origin` must be in `AllowedOrigins`, or same-origin with `Host` when the list is empty, else 403.
 
 **Digests.** `Canonicalize` applies the JSON Canonicalization Scheme (RFC 8785) to the arguments, except that integers keep every digit, so IDs beyond 2⁵³ survive. `Digest` is the hexadecimal SHA-256 of the tool name, a zero byte and the canonical arguments. Equal calls have equal digests whatever their member order or whitespace.
 

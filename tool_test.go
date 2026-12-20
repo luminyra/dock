@@ -709,3 +709,13 @@ func TestObserverContextNotCancelled(t *testing.T) {
 		t.Errorf("observed = %t, ctx.Err() = %v", observed, ctxErr)
 	}
 }
+
+// A panicking Observer is logged and does not affect the response, nor
+// crash a stdio server whose requests run in their own goroutines.
+func TestObserverPanic(t *testing.T) {
+	c := newClient(t, newServer(t, dock.Options{Observer: func(context.Context, dock.Event) { panic("audit down") }}, echoTool()))
+	res := result(t, c.rpc("tools/call", call("echo", map[string]any{"text": "hi"})))
+	if res["isError"] != false {
+		t.Errorf("result = %v", res)
+	}
+}

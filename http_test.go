@@ -2,9 +2,12 @@ package dock_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -149,6 +152,31 @@ func TestMemorySessionsExpireAndEvict(t *testing.T) {
 	}
 	if _, ok, _ := store.Get(ctx, "m"); ok {
 		t.Error("deleted session returned")
+	}
+}
+
+// One subject replaces its own oldest session once it holds 100, rather
+// than evicting other subjects' sessions from the shared limit.
+func TestMemorySessionsPerSubject(t *testing.T) {
+	ctx := t.Context()
+	store := dock.NewMemorySessions(time.Hour, 150)
+	for _, who := range []struct{ id, subject, tenant string }{{"bob", "bob", ""}, {"bob-t", "bob", "t"}} {
+		if err := store.Create(ctx, dock.Session{ID: who.id, Subject: who.subject, Tenant: who.tenant, Created: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 200 {
+		if err := store.Create(ctx, dock.Session{ID: fmt.Sprint("m", i), Subject: "mallory", Created: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"bob", "bob-t", "m199", "m100"} {
+		if _, ok, _ := store.Get(ctx, id); !ok {
+			t.Errorf("session %s evicted", id)
+		}
+	}
+	if _, ok, _ := store.Get(ctx, "m99"); ok {
+		t.Error("subject kept more than 100 sessions")
 	}
 }
 
@@ -531,5 +559,49 @@ func TestInvalidUTF8Output(t *testing.T) {
 	}
 	if code, _ := rpcError(t, c.rpc("tools/call", call("bad_structured", nil))); code != dock.CodeInternalError {
 		t.Errorf("structured code %d", code)
+	}
+}
+
+// A batch holds at most 100 messages and runs at most 8 of its requests at
+// once, so that one body cannot start thousands of tool calls.
+func TestBatchLimits(t *testing.T) {
+	var active, peak atomic.Int32
+	full := make(chan struct{})
+	var once sync.Once
+	limit := func(next dock.Handler) dock.Handler {
+		return func(ctx context.Context, inv *dock.Invocation) (*dock.Result, error) {
+			n := active.Add(1)
+			defer active.Add(-1)
+			for p := peak.Load(); n > p && !peak.CompareAndSwap(p, n); p = peak.Load() {
+			}
+			if n == 8 {
+				once.Do(func() { close(full) })
+			}
+			select {
+			case <-full:
+			case <-time.After(5 * time.Second):
+			}
+			return next(ctx, inv)
+		}
+	}
+	c := newClient(t, newServer(t, dock.Options{Middleware: []dock.Middleware{limit}}, echoTool()))
+	var msgs []string
+	for i := range 20 {
+		msgs = append(msgs, request(i, "tools/call", call("echo", map[string]any{"text": "x"})))
+	}
+	r := c.post("[" + strings.Join(msgs, ",") + "]")
+	var out []map[string]any
+	if err := jsonUnmarshal(r.body, &out); err != nil || len(out) != 20 {
+		t.Fatalf("batch: %d %s %v", r.status, r.body, err)
+	}
+	if p := peak.Load(); p != 8 {
+		t.Errorf("peak concurrency %d, want 8", p)
+	}
+	for len(msgs) <= 100 {
+		msgs = append(msgs, request(len(msgs), "ping", nil))
+	}
+	r = c.post("[" + strings.Join(msgs, ",") + "]")
+	if code, _ := rpcError(t, r.json(t)); r.status != http.StatusBadRequest || code != dock.CodeInvalidRequest {
+		t.Errorf("batch of %d: %d %d", len(msgs), r.status, code)
 	}
 }
