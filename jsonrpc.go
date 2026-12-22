@@ -16,7 +16,6 @@ const (
 	CodeInvalidParams        = -32602
 	CodeInternalError        = -32603
 	CodeHeaderMismatch       = -32020
-	CodeMissingCapability    = -32021
 	CodeUnsupportedVersion   = -32022
 	CodeRequestCancelled     = -32800
 	jsonrpcVersion           = "2.0"

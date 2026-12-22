@@ -6,6 +6,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Removed
+
+- **Breaking:** remove `CodeMissingCapability` (-32021), which dock never sent. A program that needs MCP's code for another server declares it itself.
+
 ## [0.2.0] - 2026-12-20
 
 Released as `v0.2.0`.
