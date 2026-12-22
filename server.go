@@ -464,21 +464,21 @@ func (s *Server) callRPC(ctx context.Context, x *exchange, m message) (any, *wir
 		return nil, rpcErr(CodeInvalidParams, "tools/call arguments must be an object")
 	}
 	start := time.Now()
-	ev := Event{Tool: p.Name, Principal: x.principal, Version: x.version}
+	run := callRun{s: s, version: x.version, ev: Event{Tool: p.Name, Principal: x.principal, Version: x.version}}
 	// The observer gets the request's ctx, not the call's ctx below, which
 	// is cancelled before this deferred call runs.
 	defer func(ctx context.Context) {
-		ev.Duration = time.Since(start)
-		s.observe(ctx, ev)
+		run.ev.Duration = time.Since(start)
+		s.observe(ctx, run.ev)
 	}(ctx)
-	tool, ok := s.lookup(ctx, x.principal, p.Name)
-	if !ok {
-		ev.Outcome = OutcomeUnknownTool
+	var ok bool
+	if run.tool, ok = s.lookup(ctx, x.principal, p.Name); !ok {
+		run.ev.Outcome = OutcomeUnknownTool
 		return nil, rpcErr(CodeInvalidParams, "Unknown tool: "+p.Name)
 	}
-	call, err := NewCall(p.Name, p.Arguments, x.principal)
-	if err != nil { // unreachable: arguments are an object and decoded once
-		ev.Outcome, ev.Err = OutcomeInvalid, err
+	var err error
+	if run.call, err = NewCall(p.Name, p.Arguments, x.principal); err != nil { // unreachable: arguments are an object and decoded once
+		run.ev.Outcome, run.ev.Err = OutcomeInvalid, err
 		return nil, rpcErr(CodeInvalidParams, "tools/call arguments must be an object")
 	}
 
@@ -492,7 +492,7 @@ func (s *Server) callRPC(ctx context.Context, x *exchange, m message) (any, *wir
 		defer reporter.finish()
 		ctx = context.WithValue(ctx, progressKey{}, reporter)
 	}
-	res, err := s.invoke(ctx, tool, call, false, x.version, &ev)
+	res, err := run.invoke(ctx)
 	switch {
 	case err == nil:
 		return res.wire(x.version), nil
@@ -531,58 +531,85 @@ func (s *Server) Execute(ctx context.Context, call Call) (*Result, error) {
 	}
 	call.Arguments = canonical
 	start := time.Now()
-	ev := Event{Tool: call.Tool, Principal: call.Principal, Digest: call.Digest, Approved: true}
+	run := callRun{s: s, call: call, approved: true,
+		ev: Event{Tool: call.Tool, Principal: call.Principal, Digest: call.Digest, Approved: true}}
 	defer func() {
-		ev.Duration = time.Since(start)
-		s.observe(ctx, ev)
+		run.ev.Duration = time.Since(start)
+		s.observe(ctx, run.ev)
 	}()
-	tool, ok := s.lookup(ctx, call.Principal, call.Tool)
-	if !ok {
-		ev.Outcome = OutcomeUnknownTool
+	var ok bool
+	if run.tool, ok = s.lookup(ctx, call.Principal, call.Tool); !ok {
+		run.ev.Outcome = OutcomeUnknownTool
 		return nil, errs.Wrap(ErrUnknownTool, fmt.Sprintf("dock: unknown tool %q", call.Tool))
 	}
 	ctx = s.identity.Context(ctx, call.Principal)
-	res, err := s.invoke(ctx, tool, call, true, "", &ev)
+	res, err := run.invoke(ctx)
 	if errors.Is(err, errCancelled) {
 		err = context.Cause(ctx)
 	}
 	return res, err
 }
 
+// callRun is one call on its way through authorization, approval and
+// execution. approved is true only for a call that Execute was given or whose
+// ticket the approval store returned as approved; nothing the caller, the
+// handler or a middleware does may set it.
+type callRun struct {
+	s        *Server
+	tool     Tool
+	call     Call
+	approved bool
+	version  string // of the protocol; empty for Execute
+	ev       Event
+	// handle runs the tool with the arguments of call.
+	handle func(context.Context) (*Result, error)
+}
+
 // invoke binds, authorizes unless approved, and runs a call. A non-nil error
 // is a panic, a cancellation or an internal failure; everything the model
 // should read comes back as a result.
-func (s *Server) invoke(ctx context.Context, tool Tool, call Call, approved bool, version string, ev *Event) (*Result, error) {
-	ev.Digest = call.Digest
-	ctx = withPrincipal(ctx, call.Principal)
-	run, err := tool.bind(call.Arguments)
-	if err != nil {
-		ev.Outcome, ev.Err = OutcomeInvalid, err
+func (r *callRun) invoke(ctx context.Context) (*Result, error) {
+	r.ev.Digest = r.call.Digest
+	ctx = withPrincipal(ctx, r.call.Principal)
+	if err := r.bind(); err != nil {
 		return invalidResult(err), nil
 	}
-	if !approved && s.opts.Authorize != nil {
-		d, err := s.opts.Authorize(ctx, tool, call)
+	if !r.approved && r.s.opts.Authorize != nil {
+		d, err := r.s.opts.Authorize(ctx, r.tool, r.call)
 		if err != nil {
-			ev.Outcome, ev.Err = OutcomeError, err
-			s.log.ErrorContext(ctx, "dock: authorize", slog.String("tool", call.Tool), slog.Any("error", err))
-			return nil, err
+			return r.fail(ctx, "dock: authorize", err)
 		}
 		switch d.Effect {
 		case Allow:
 		case NeedsApproval:
-			return s.requestApproval(ctx, tool, call, d.Reason, version, ev)
+			return r.requestApproval(ctx, d.Reason)
 		default:
-			ev.Outcome, ev.Reason = OutcomeDenied, d.Reason
-			return deniedResult(call.Tool, d.Reason), nil
+			r.ev.Outcome, r.ev.Reason = OutcomeDenied, d.Reason
+			return deniedResult(r.call.Tool, d.Reason), nil
 		}
 	}
-	return s.execute(ctx, tool, call, run, approved, version, ev)
+	return r.execute(ctx)
 }
 
-func (s *Server) execute(ctx context.Context, tool Tool, call Call, run func(context.Context) (*Result, error),
-	approved bool, version string, ev *Event) (*Result, error) {
-	ev.Approved = approved
-	ctx = context.WithValue(ctx, callKey{}, &callInfo{call: call, approved: approved})
+// bind decodes and validates the arguments of the call.
+func (r *callRun) bind() (err error) {
+	if r.handle, err = r.tool.bind(r.call.Arguments); err != nil {
+		r.ev.Outcome, r.ev.Err = OutcomeInvalid, err
+	}
+	return err
+}
+
+// fail logs and reports an internal failure around the call.
+func (r *callRun) fail(ctx context.Context, msg string, err error) (*Result, error) {
+	r.ev.Outcome, r.ev.Err = OutcomeError, err
+	r.s.log.ErrorContext(ctx, msg, slog.String("tool", r.call.Tool), slog.Any("error", err))
+	return nil, err
+}
+
+func (r *callRun) execute(ctx context.Context) (*Result, error) {
+	s, tool, call, ev := r.s, r.tool, r.call, &r.ev
+	ev.Approved = r.approved
+	ctx = context.WithValue(ctx, callKey{}, &callInfo{call: call, approved: r.approved})
 	timeout := tool.Spec().Timeout
 	if timeout == 0 {
 		timeout = s.timeout
@@ -593,7 +620,7 @@ func (s *Server) execute(ctx context.Context, tool Tool, call Call, run func(con
 		runCtx, cancel = context.WithTimeoutCause(ctx, timeout, errTimeout)
 		defer cancel()
 	}
-	inv := &Invocation{Tool: tool, Call: call, Approved: approved, Version: version, run: run}
+	inv := &Invocation{Tool: tool, Call: call, Approved: r.approved, Version: r.version, run: r.handle}
 	var res *Result
 	var herr error
 	if perr := errs.Recover(func() { res, herr = s.handler(runCtx, inv) }, slog.String("tool", call.Tool)); perr != nil {
@@ -612,7 +639,7 @@ func (s *Server) execute(ctx context.Context, tool Tool, call Call, run func(con
 		return res, nil
 	}
 	if ar, ok := errors.AsType[*ApprovalRequired](herr); ok {
-		return s.handlerApproval(ctx, tool, call, ar, approved, version, ev)
+		return r.handlerApproval(ctx, ar)
 	}
 	if runCtx.Err() != nil {
 		if errors.Is(context.Cause(runCtx), errTimeout) {
@@ -627,72 +654,68 @@ func (s *Server) execute(ctx context.Context, tool Tool, call Call, run func(con
 	return res, nil
 }
 
-func (s *Server) handlerApproval(ctx context.Context, tool Tool, call Call, ar *ApprovalRequired,
-	approved bool, version string, ev *Event) (*Result, error) {
-	if approved {
-		ev.Outcome, ev.Reason = OutcomeDenied, ar.Reason
-		return ErrorResult(fmt.Sprintf("%s asked for approval again after it was approved: %s", call.Tool, ar.Reason)), nil
+// handlerApproval answers a handler that asks for approval itself.
+func (r *callRun) handlerApproval(ctx context.Context, ar *ApprovalRequired) (*Result, error) {
+	if r.approved {
+		r.ev.Outcome, r.ev.Reason = OutcomeDenied, ar.Reason
+		return ErrorResult(fmt.Sprintf("%s asked for approval again after it was approved: %s", r.call.Tool, ar.Reason)), nil
 	}
 	if ar.Arguments != nil {
-		replaced, err := replaceArguments(call, ar.Arguments)
+		replaced, err := replaceArguments(r.call, ar.Arguments)
 		if err == nil {
-			_, err = tool.bind(replaced.Arguments)
+			_, err = r.tool.bind(replaced.Arguments)
 		}
 		if err != nil {
-			ev.Outcome, ev.Err = OutcomeError, err
-			s.log.ErrorContext(ctx, "dock: approval arguments", slog.String("tool", call.Tool), slog.Any("error", err))
-			return nil, err
+			return r.fail(ctx, "dock: approval arguments", err)
 		}
-		call = replaced
-		ev.Digest = call.Digest
+		r.call = replaced
+		r.ev.Digest = replaced.Digest
 	}
-	return s.requestApproval(ctx, tool, call, ar.Reason, version, ev)
+	return r.requestApproval(ctx, ar.Reason)
 }
 
-func (s *Server) requestApproval(ctx context.Context, tool Tool, call Call, reason, version string, ev *Event) (*Result, error) {
-	ev.Reason = reason
-	if s.opts.Approvals == nil {
-		ev.Outcome = OutcomeDenied
-		return deniedResult(call.Tool, reason), nil
+// requestApproval asks the approval store about the call, and runs it only if
+// its ticket is approved.
+func (r *callRun) requestApproval(ctx context.Context, reason string) (*Result, error) {
+	r.ev.Reason = reason
+	if r.s.opts.Approvals == nil {
+		r.ev.Outcome = OutcomeDenied
+		return deniedResult(r.call.Tool, reason), nil
 	}
-	call.Reason = reason
-	t, err := s.opts.Approvals.Request(ctx, call)
+	r.call.Reason = reason
+	t, err := r.s.opts.Approvals.Request(ctx, r.call)
 	if err != nil {
-		ev.Outcome, ev.Err = OutcomeError, err
-		s.log.ErrorContext(ctx, "dock: approval request", slog.String("tool", call.Tool), slog.Any("error", err))
-		return nil, err
+		return r.fail(ctx, "dock: approval request", err)
 	}
-	ev.Ticket = t.ID
+	r.ev.Ticket = t.ID
 	switch t.State {
 	case "", TicketPending:
-		ev.Outcome = OutcomePending
+		r.ev.Outcome = OutcomePending
 		text := defaultPendingText
-		if s.opts.PendingText != nil {
-			text = s.opts.PendingText
+		if r.s.opts.PendingText != nil {
+			text = r.s.opts.PendingText
 		}
-		return structuredResult(pendingResult{Status: "pending_approval", Ticket: t.ID, Tool: call.Tool,
-			Reason: reason, Message: text(t, call)}, false), nil
+		return structuredResult(pendingResult{Status: "pending_approval", Ticket: t.ID, Tool: r.call.Tool,
+			Reason: reason, Message: text(t, r.call)}, false), nil
 	case TicketApproved:
-		run, err := tool.bind(call.Arguments)
-		if err != nil {
-			ev.Outcome, ev.Err = OutcomeInvalid, err
+		// Bind again: the handler may have replaced the arguments, and has
+		// already seen the ones bound before.
+		if err := r.bind(); err != nil {
 			return invalidResult(err), nil
 		}
-		return s.execute(ctx, tool, call, run, true, version, ev)
+		r.approved = true
+		return r.execute(ctx)
 	case TicketDenied:
-		ev.Outcome, ev.Reason = OutcomeDenied, t.Reason
-		return deniedResult(call.Tool, t.Reason), nil
+		r.ev.Outcome, r.ev.Reason = OutcomeDenied, t.Reason
+		return deniedResult(r.call.Tool, t.Reason), nil
 	case TicketDone:
-		ev.Outcome = OutcomeReplayed
+		r.ev.Outcome = OutcomeReplayed
 		if t.Result == nil {
-			return TextResult(fmt.Sprintf("The call to %s already ran after approval (ticket %s).", call.Tool, t.ID)), nil
+			return TextResult(fmt.Sprintf("The call to %s already ran after approval (ticket %s).", r.call.Tool, t.ID)), nil
 		}
 		return t.Result, nil
 	}
-	err = fmt.Errorf("dock: approval store returned ticket state %q", t.State)
-	ev.Outcome, ev.Err = OutcomeError, err
-	s.log.ErrorContext(ctx, "dock: approval request", slog.String("tool", call.Tool), slog.Any("error", err))
-	return nil, err
+	return r.fail(ctx, "dock: approval request", fmt.Errorf("dock: approval store returned ticket state %q", t.State))
 }
 
 func deniedResult(tool, reason string) *Result {
