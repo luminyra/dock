@@ -225,42 +225,13 @@ func (c *stdioConn) handle(line []byte) {
 
 func (c *stdioConn) batch(msgs []message) {
 	version := c.legacyVersion()
-	if !allowsBatch(version) {
-		c.write(newResponse(nil, nil, rpcErr(CodeInvalidRequest, "protocol version "+version+" does not allow batches")))
+	if e := checkBatch(version); e != nil {
+		c.write(newResponse(nil, nil, e))
 		return
 	}
-	x := c.exchange(version)
-	responses := make([]*wireResponse, len(msgs))
-	var wg sync.WaitGroup
-	slots := make(chan struct{}, batchWorkers)
-	for i, m := range msgs {
-		switch {
-		case m.kind == 0:
-			responses[i] = new(newResponse(nil, nil, m.invalid))
-		case m.kind == kindRequest && m.method == methodInitialize:
-			responses[i] = new(newResponse(m.id, nil, rpcErr(CodeInvalidRequest, "initialize must not be part of a batch")))
-		case m.kind == kindRequest:
-			wg.Go(func() {
-				slots <- struct{}{}
-				defer func() { <-slots }()
-				res, e := c.s.dispatch(c.ctx, x, m)
-				if e == nil || e.Code != CodeRequestCancelled {
-					responses[i] = new(newResponse(m.id, res, e))
-				}
-			})
-		case m.kind == kindNotification:
-			c.s.notify(x, m)
-		}
-	}
+	wait := c.s.startBatch(c.ctx, c.exchange(version), msgs, false)
 	c.wg.Go(func() {
-		wg.Wait()
-		out := make([]wireResponse, 0, len(responses))
-		for _, r := range responses {
-			if r != nil {
-				out = append(out, *r)
-			}
-		}
-		if len(out) > 0 {
+		if out := wait(); len(out) > 0 {
 			c.write(out)
 		}
 	})

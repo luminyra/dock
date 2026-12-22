@@ -2,10 +2,12 @@ package dock
 
 import (
 	"bytes"
+	"context"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"fmt"
 	"net/http"
+	"sync"
 )
 
 // JSON-RPC and MCP error codes.
@@ -130,6 +132,54 @@ func decodeBody(body []byte) ([]message, bool, *wireError) {
 		msgs[i] = decodeMessage(raw)
 	}
 	return msgs, true, nil
+}
+
+// checkBatch reports why version does not allow batches, or nil.
+func checkBatch(version string) *wireError {
+	if allowsBatch(version) {
+		return nil
+	}
+	return rpcErr(CodeInvalidRequest, "protocol version "+version+" does not allow batches").withStatus(http.StatusBadRequest)
+}
+
+// startBatch handles the notifications of a batch and starts its requests, at
+// most batchWorkers at once. wait returns the responses in the order of msgs
+// once every request has finished. A request cancelled by
+// notifications/cancelled gets error -32800 if answerCancelled is set, as
+// JSON over HTTP does, and no response otherwise, as over stdio.
+func (s *Server) startBatch(ctx context.Context, x *exchange, msgs []message, answerCancelled bool) (wait func() []wireResponse) {
+	responses := make([]*wireResponse, len(msgs))
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, batchWorkers)
+	for i, m := range msgs {
+		switch {
+		case m.kind == 0:
+			responses[i] = new(newResponse(nil, nil, m.invalid))
+		case m.kind == kindRequest && m.method == methodInitialize:
+			responses[i] = new(newResponse(m.id, nil, rpcErr(CodeInvalidRequest, "initialize must not be part of a batch")))
+		case m.kind == kindRequest:
+			wg.Go(func() {
+				slots <- struct{}{}
+				defer func() { <-slots }()
+				res, e := s.dispatch(ctx, x, m)
+				if answerCancelled || e == nil || e.Code != CodeRequestCancelled {
+					responses[i] = new(newResponse(m.id, res, e))
+				}
+			})
+		case m.kind == kindNotification:
+			s.notify(x, m)
+		}
+	}
+	return func() []wireResponse {
+		wg.Wait()
+		out := make([]wireResponse, 0, len(responses))
+		for _, r := range responses {
+			if r != nil {
+				out = append(out, *r)
+			}
+		}
+		return out
+	}
 }
 
 func decodeMessage(raw []byte) message {

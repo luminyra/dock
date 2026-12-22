@@ -368,39 +368,11 @@ func (s *Server) postBatch(w http.ResponseWriter, r *http.Request, p Principal, 
 		writeResponse(w, newResponse(nil, nil, e), e.status)
 		return
 	}
-	if !allowsBatch(x.version) {
-		e := rpcErr(CodeInvalidRequest, "protocol version "+x.version+" does not allow batches")
-		writeResponse(w, newResponse(nil, nil, e), http.StatusBadRequest)
+	if e := checkBatch(x.version); e != nil {
+		writeResponse(w, newResponse(nil, nil, e), e.status)
 		return
 	}
-	ctx := context.WithoutCancel(r.Context())
-	responses := make([]*wireResponse, len(msgs))
-	var wg sync.WaitGroup
-	slots := make(chan struct{}, batchWorkers)
-	for i, m := range msgs {
-		switch {
-		case m.kind == 0:
-			responses[i] = new(newResponse(nil, nil, m.invalid))
-		case m.kind == kindRequest && m.method == methodInitialize:
-			responses[i] = new(newResponse(m.id, nil, rpcErr(CodeInvalidRequest, "initialize must not be part of a batch")))
-		case m.kind == kindRequest:
-			wg.Go(func() {
-				slots <- struct{}{}
-				defer func() { <-slots }()
-				res, e := s.dispatch(ctx, x, m)
-				responses[i] = new(newResponse(m.id, res, e))
-			})
-		case m.kind == kindNotification:
-			s.notify(x, m)
-		}
-	}
-	wg.Wait()
-	out := make([]wireResponse, 0, len(responses))
-	for _, r := range responses {
-		if r != nil {
-			out = append(out, *r)
-		}
-	}
+	out := s.startBatch(context.WithoutCancel(r.Context()), x, msgs, true)()
 	if len(out) == 0 {
 		w.WriteHeader(http.StatusAccepted)
 		return
